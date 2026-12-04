@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SectorScope — Solana Sector Rotation Tracker</title>
+<meta name="description" content="Which Solana sectors are gaining market share week on week, and what it means. Built on the CoinGecko API + Solana RPC.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext x='16' y='24' font-size='24' text-anchor='middle' fill='%23f2a93b'%3E%E2%97%88%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">◈</span>
+    <div>
+      <h1>SectorScope</h1>
+      <p class="muted small" data-i18n="tagline">Which Solana sectors are gaining market share, week on week — and what it means.</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span id="modeBadge" class="mode-badge">Mode A · keyless</span>
+    <button id="refreshBtn" class="btn" type="button" data-i18n="refresh">Refresh data</button>
+    <button id="langToggle" class="btn ghost" type="button" title="English / Bahasa Indonesia">ID</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <p id="modeNote" class="muted small mode-note"></p>
+  <div id="errorBox" class="error" hidden></div>
+
+  <section id="loadingPanel" class="panel loading">
+    <div class="spinner" aria-hidden="true"></div>
+    <p><span data-i18n="loading">Loading live data from CoinGecko…</span></p>
+    <p id="loadingText" class="muted small"></p>
+    <button id="retryBtn" class="btn" type="button" data-i18n="retry">Retry</button>
+  </section>
+
+  <div id="results" hidden>
+    <section class="panel universe">
+      <h2><span data-i18n="universe_title">Solana universe (non-stablecoin)</span> <span class="attr">Data by CoinGecko API</span></h2>
+      <p class="muted small" data-i18n="universe_sub">Top 250 coins in the solana-ecosystem category, stablecoins excluded.</p>
+      <div class="stats">
+        <div class="stat"><span class="stat-label" data-i18n="stat_mcap">Market cap</span><span class="stat-value" id="uniMcap">—</span></div>
+        <div class="stat"><span class="stat-label" data-i18n="stat_change7d">7d change</span><span class="stat-value" id="uniChange">—</span></div>
+        <div class="stat"><span class="stat-label" data-i18n="stat_coins">Coins tracked</span><span class="stat-value" id="uniCoins">—</span></div>
+        <div class="stat"><span class="stat-label" data-i18n="stat_stable">Stablecoins excluded</span><span class="stat-value" id="uniStable">—</span></div>
+      </div>
+      <p class="muted small"><span id="fetchedAt"></span> · <span id="sourceLine"></span></p>
+    </section>
+
+    <section class="panel">
+      <h2><span data-i18n="table_title">Sector ranking — share change, last 7 days</span> <span class="attr">Data by CoinGecko API</span></h2>
+      <p class="muted small" data-i18n="table_sub">Sorted by share change. Click a row for the sector’s top Solana coins. Click a column header to re-sort.</p>
+      <div class="table-scroll">
+      <table class="sectors">
+        <thead><tr>
+          <th data-sort="label" data-i18n-key="col_sector">Sector</th>
+          <th data-sort="mcap" data-i18n-key="col_mcap">Solana slice mcap</th>
+          <th data-sort="share" data-i18n-key="col_share">Share of universe</th>
+          <th data-sort="shareChangePp" data-i18n-key="col_share_change">Share change 7d</th>
+          <th data-sort="change7d" data-i18n-key="col_change7d">7d change (mcap-weighted)</th>
+          <th data-i18n-key="col_change24h">24h change (category)</th>
+          <th data-i18n-key="col_top_coin">Top coin</th>
+          <th data-sort="coinCount" data-i18n-key="col_coins">Coins</th>
+        </tr></thead>
+        <tbody id="sectorRows"></tbody>
+      </table>
+      </div>
+    </section>
+
+    <div class="grid-2">
+      <section class="panel">
+        <h2><span data-i18n="chart_title">Share change by sector (percentage points, 7 days)</span> <span class="attr">Data by CoinGecko API</span></h2>
+        <div id="chartBox"></div>
+      </section>
+
+      <section class="panel note-panel">
+        <h2><span data-i18n="note_title">Weekly rotation note</span> <span class="attr">Data by CoinGecko API</span></h2>
+        <p class="muted small" data-i18n="note_sub">Auto-written from the computed numbers above — no invented figures.</p>
+        <div id="noteBody" class="note-body"></div>
+        <p class="muted small" id="noteTime"></p>
+      </section>
+    </div>
+
+    <section class="panel">
+      <h2><span data-i18n="onchain_title">Onchain check</span> <span class="attr">Solana RPC</span></h2>
+      <div id="onchainBody"></div>
+    </section>
+
+    <section class="panel method">
+      <h2 data-i18n="method_title">Method — read this before trusting a number</h2>
+      <ol id="methodEn">
+        <li><strong>Universe.</strong> Top 250 coins in CoinGecko's <code>solana-ecosystem</code> category (<code>/coins/markets?category=solana-ecosystem&amp;per_page=250&amp;price_change_percentage=7d</code>). Stablecoins — coins in the <code>stablecoins</code> category (USDT, USDC, USDS, DAI, …) — are excluded, because their huge, flat market caps would drown the rotation signal. The <code>/coins/categories</code> endpoint reports a null market cap for <code>solana-ecosystem</code>, so it cannot be used for the Solana total; the universe call above is the source instead.</li>
+        <li><strong>Sector slice.</strong> For each curated sector, the top 50 coins of its CoinGecko category are fetched and intersected with the universe coin IDs. Only the intersection counts — a coin is in a sector's Solana slice only if CoinGecko lists it in both the sector category and the Solana ecosystem.</li>
+        <li><strong>Share, 7 days ago (estimated).</strong> A sector's market cap 7 days ago is estimated coin by coin: <code>mcap / (1 + 7d_change / 100)</code>. A coin with no 7d change counts as unchanged. This is an estimate from price changes, not a historical snapshot, and only the top 50 coins per category are counted.</li>
+        <li><strong>Overlap.</strong> A coin can sit in several sectors (RENDER is AI and DePIN; LINK is RWA and DeFi; PUMP is DEX and Launchpad), so sector shares do <em>not</em> sum to 100%.</li>
+        <li><strong>24h change</strong> in the table is the whole category's 24h market-cap change from <code>/coins/categories</code> (all chains), not the Solana slice — it is shown for context only.</li>
+        <li><strong>Freshness &amp; limits.</strong> Data is cached 10 minutes in this browser. Keyless CoinGecko calls from a shared IP are rate-limited sometimes — a failed sector is shown as “unavailable”, never invented. The onchain check resolves the top coin of the week's top-gaining sector via <code>/coins/{id}</code> (<code>platforms.solana</code>) and verifies the mint with Solana JSON-RPC <code>getAccountInfo</code> (mainnet-beta, fallback publicnode).</li>
+      </ol>
+      <ol id="methodId" hidden>
+        <li><strong>Universe.</strong> 250 koin teratas kategori <code>solana-ecosystem</code> CoinGecko (<code>/coins/markets?category=solana-ecosystem&amp;per_page=250&amp;price_change_percentage=7d</code>). Stablecoin — koin dalam kategori <code>stablecoins</code> (USDT, USDC, USDS, DAI, …) — dikeluarkan, karena kapitalisasi pasarnya yang besar dan datar akan menenggelamkan sinyal rotasi. Endpoint <code>/coins/categories</code> melaporkan market cap null untuk <code>solana-ecosystem</code>, jadi tidak bisa dipakai untuk total Solana; panggilan universe di atas adalah sumbernya.</li>
+        <li><strong>Slice sektor.</strong> Untuk tiap sektor, 50 koin teratas kategori CoinGecko-nya diambil lalu diiris dengan ID koin universe. Hanya irisan yang dihitung — sebuah koin masuk slice Solana suatu sektor hanya jika CoinGecko mencantumkannya di kategori sektor itu dan di ekosistem Solana.</li>
+        <li><strong>Pangsa 7 hari lalu (estimasi).</strong> Kapitalisasi pasar sektor 7 hari lalu diestimasi koin per koin: <code>mcap / (1 + perubahan_7h / 100)</code>. Koin tanpa perubahan 7h dihitung tidak berubah. Ini estimasi dari perubahan harga, bukan snapshot historis, dan hanya 50 koin teratas tiap kategori yang dihitung.</li>
+        <li><strong>Tumpang tindih.</strong> Satu koin bisa berada di beberapa sektor (RENDER masuk AI dan DePIN; LINK masuk RWA dan DeFi; PUMP masuk DEX dan Launchpad), jadi pangsa sektor <em>tidak</em> berjumlah 100%.</li>
+        <li><strong>Perubahan 24j</strong> di tabel adalah perubahan kapitalisasi pasar 24 jam seluruh kategori dari <code>/coins/categories</code> (semua chain), bukan slice Solana — hanya ditampilkan sebagai konteks.</li>
+        <li><strong>Kesegaran &amp; batas.</strong> Data di-cache 10 menit di browser ini. Panggilan CoinGecko tanpa kunci dari IP bersama kadang kena rate limit — sektor yang gagal ditampilkan sebagai “tidak tersedia”, tidak pernah dikarang. Pemeriksaan onchain mengambil koin teratas dari sektor yang paling banyak naik minggu ini lewat <code>/coins/{id}</code> (<code>platforms.solana</code>) dan memverifikasi mint-nya dengan Solana JSON-RPC <code>getAccountInfo</code> (mainnet-beta, fallback publicnode).</li>
+      </ol>
+      <p class="muted small" data-i18n="disclaimer">Not financial advice. Figures are fetched live at the time shown from the linked sources; verify them there before acting.</p>
+    </section>
+
+    <details class="panel settings">
+      <summary data-i18n="settings_summary">⚙️ CoinGecko API key (optional — Mode B)</summary>
+      <label class="field-label" for="apiKeyInput" data-i18n="key_label">CoinGecko Pro API key (optional, stored in this browser only)</label>
+      <div class="input-row">
+        <input id="apiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="CG-…">
+        <button id="saveKeyBtn" class="btn" type="button" data-i18n="key_save">Save key</button>
+        <button id="clearKeyBtn" class="btn ghost" type="button" data-i18n="key_clear">Remove</button>
+      </div>
+      <p class="muted small"><span data-i18n="key_hint">Get a key at coingecko.com/en/api — never commit it anywhere.</span> <span id="keyMsg" class="muted small"></span></p>
+      <p class="muted small" data-i18n-html="mode_b_note">Mode B switches CoinGecko calls to <code>pro-api.coingecko.com</code> with the <code>x-cg-pro-api-key</code> header (higher rate limits). The key is sent only there and never leaves this browser otherwise. The app is complete in Mode A — no key required.</p>
+    </details>
+  </div>
+</main>
+
+<footer class="wrap foot">
+  <p class="muted small" data-i18n="footer_about">SectorScope — built for the CoinGecko Long Tail hackathon, Analytics track. Data by CoinGecko API · Solana RPC. Not financial advice.</p>
+  <p class="muted small">Sources: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko API</a> · <a href="https://docs.solana.com/api/http" target="_blank" rel="noopener">Solana JSON-RPC</a> · <a href="https://solscan.io/" target="_blank" rel="noopener">Solscan</a></p>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
