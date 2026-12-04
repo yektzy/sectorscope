@@ -8,11 +8,17 @@ import { ROTATION_THRESHOLD_PP } from './sectors.js';
 function pp(n) { return fmtPp(n, 2); }
 function pct(n) { return fmtPct(n, 1); }
 
-function buildNoteEn(universe, sectors) {
+function buildNoteEn(universe, sectors, dataset) {
   const ok = sectors.filter((s) => s.ok);
   const paras = [];
   if (ok.length === 0) {
     return ['No sector data could be fetched this week — the note cannot be written from numbers that do not exist. Retry in a few minutes.'];
+  }
+  // The note must say which dataset it was written from. A snapshot note
+  // is honest about its date; a live note needs no extra line (the
+  // "Fetched …" line under the note already shows its time).
+  if (dataset && dataset.kind === 'snapshot') {
+    paras.push(`This note is written from the data snapshot of ${dataset.label} — the live CoinGecko API was rate-limited when this page loaded, so the snapshot is shown instead. Refresh to try live data again.`);
   }
   // Partial data must be labelled as partial: a note written from 6 of 10
   // sectors is not "this week" truth, it is a partial picture.
@@ -72,11 +78,14 @@ function buildNoteEn(universe, sectors) {
   return paras;
 }
 
-function buildNoteId(universe, sectors) {
+function buildNoteId(universe, sectors, dataset) {
   const ok = sectors.filter((s) => s.ok);
   const paras = [];
   if (ok.length === 0) {
     return ['Tidak ada data sektor yang berhasil diambil minggu ini — catatan tidak bisa ditulis dari angka yang tidak ada. Coba lagi beberapa menit lagi.'];
+  }
+  if (dataset && dataset.kind === 'snapshot') {
+    paras.push(`Catatan ini ditulis dari snapshot data ${dataset.label} — API CoinGecko langsung sedang dibatasi saat halaman ini dimuat, jadi snapshot yang ditampilkan. Muat ulang untuk mencoba data langsung lagi.`);
   }
   if (ok.length < sectors.length) {
     paras.push(`Catatan: hanya ${ok.length} dari ${sectors.length} sektor yang berhasil dimuat — CoinGecko membatasi sisanya. Angka di bawah hanya mencakup sektor yang tampil; muat ulang sebentar lagi untuk melengkapinya.`);
@@ -134,6 +143,10 @@ function buildNoteId(universe, sectors) {
   return paras;
 }
 
-export function buildNote(universe, sectors, lang) {
-  return lang === 'id' ? buildNoteId(universe, sectors) : buildNoteEn(universe, sectors);
+/**
+ * @param {Object} [dataset] — { kind: 'snapshot', label: '4 Dec 2026, 17:18 WIB' }
+ *   or { kind: 'live' }. A snapshot note says so in its first paragraph.
+ */
+export function buildNote(universe, sectors, lang, dataset) {
+  return lang === 'id' ? buildNoteId(universe, sectors, dataset) : buildNoteEn(universe, sectors, dataset);
 }
