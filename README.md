@@ -25,9 +25,37 @@ python3 -m http.server 8080
 Static files only: `index.html` + `styles.css` + `app.js` + `js/` modules.
 Works in any modern browser. No install, no `npm`, no backend.
 
-On first load the app fetches live data from CoinGecko (about 10–15 seconds —
-requests are staggered 2 seconds apart to respect the keyless rate limit).
-Data is cached for 10 minutes in your browser, so a refresh is instant.
+On first load the app renders instantly and completely from a **dated
+snapshot** (`data/snapshot.json`, fetched 4 Dec 2026 17:18 WIB — see below),
+then attempts a live CoinGecko refresh in the background; the live data
+replaces the snapshot only when it loads cleanly. Data is cached for 10
+minutes in your browser, so a refresh is instant.
+
+## Dated snapshot fallback
+
+Keyless CoinGecko calls rate-limit hard from shared IPs, so a judge
+opening the demo must not see a half-empty table. The app therefore
+ships with a snapshot of the exact same dataset, fetched once with a
+CoinGecko Pro (Analyst) key:
+
+- **File:** `data/snapshot.json` — universe (250 coins), stablecoins,
+  all 10 sector slices (50 coins each), category 24h changes, and the
+  resolved onchain check — all public market numbers, trimmed to the
+  fields the app reads. **No API key in the file, ever.**
+- **Fetched:** 4 Dec 2026 17:18 WIB (10:18 UTC). The date is labelled in
+  the UI next to the universe stats, under the weekly note, and in the
+  Method panel — the snapshot never pretends to be live.
+- **Behaviour:** the snapshot renders first (10/10 sectors). A live
+  fetch then runs in the background (staggered 2s, cached 10 min); on a
+  fully clean load it replaces the snapshot and the label switches to the
+  live fetch time. On a failed or partial live load the snapshot stays
+  and the app says so honestly. The weekly note is generated from
+  whichever dataset is displayed and says which one it used.
+- **Refreshing the snapshot:** re-run `node tests/fetch-snapshot.mjs`
+  (uses the stored Analyst key via the CoinGecko connector helper; the
+  key is never printed or written to any file) and re-upload
+  `data/snapshot.json`. 7-day-ago market caps remain estimates from 7d
+  price changes, not a historical snapshot.
 
 ## What it shows
 
@@ -113,15 +141,21 @@ seconds apart, and retried at most once, so the app never hammers the API.
 index.html          app shell
 styles.css          dark, amber accent, mobile-first, 1080px
 app.js              bootstrap + UI wiring + render (table, SVG chart, note, onchain)
+data/
+  snapshot.json     dated snapshot of the full dataset (fetched 4 Dec 2026 17:18 WIB)
 js/
   util.js           10-min cache, fetch w/ timeout+retry, formatting, links
   coingecko.js      Demo + Pro client, mode switch, cache, retry
   sectors.js        curated sectors + rotation computation
+  snapshot.js       snapshot loader + validator
   note.js           templated weekly rotation note (EN + ID)
   solana.js         RPC client (getAccountInfo mint verification)
   i18n.js           EN/ID strings (EN default)
 .env.example        empty key template — never commit a real key
 PLAN.md             concept, data method, endpoint verification log
+tests/
+  fetch-snapshot.mjs  re-fetch data/snapshot.json with the Analyst key
+  browser-live.mjs    live-data end-to-end check (Playwright)
 ```
 
 ## Known limits (honest)
@@ -129,9 +163,10 @@ PLAN.md             concept, data method, endpoint verification log
 - Keyless CoinGecko rate-limits aggressively on shared IPs. In a live
   browser run on the build VM (shared egress IP), the first load fetched
   only 1 of 10 sectors; all 10 loaded after two retries ~70 s apart.
-  Mitigated with staggering, 10-min cache, one retry, per-sector
-  "unavailable" states, and a note caveat whenever data is partial — never
-  invented figures. On a normal connection this should be much milder.
+  This is why the app now ships the dated snapshot (`data/snapshot.json`,
+  4 Dec 2026 17:18 WIB): the first load is always complete 10/10, and
+  the live refresh replaces it only when the API answers cleanly. On a
+  normal connection the live data should take over within ~30 seconds.
 - 7-day-ago market caps are estimates from 7d price changes, not a
   historical snapshot; only the top 50 coins per category are counted.
 - Solana public RPC 429s sometimes; the onchain check then says

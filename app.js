@@ -1,9 +1,14 @@
 // app.js — SectorScope bootstrap + UI wiring.
-// Load order (staggered 2s between calls to respect the keyless rate
-// limit): universe → stablecoins → categories → each sector, one by one.
-// Every sector that fails is shown as "unavailable", never invented.
+// Data flow: the dated snapshot (data/snapshot.json) renders FIRST,
+// instantly and completely (10/10 sectors, date labelled). Then a live
+// CoinGecko fetch runs in the background (staggered 2s between calls to
+// respect the keyless rate limit) and replaces the snapshot ONLY when it
+// loads completely clean. A failed or partial live fetch keeps the
+// snapshot and says so honestly. Every sector that fails in a foreground
+// load is shown as "unavailable", never invented.
 import { cg, getMode, getApiKey, setApiKey } from './js/coingecko.js';
 import { computeRotation, SECTORS, MIN_SOLANA_COINS } from './js/sectors.js';
+import { loadSnapshot } from './js/snapshot.js';
 import { verifyMintAccount } from './js/solana.js';
 import { buildNote } from './js/note.js';
 import { getLang, setLang, t } from './js/i18n.js';
@@ -14,7 +19,13 @@ import {
 const STAGGER_MS = 2000;
 
 const $ = (id) => document.getElementById(id);
-let state = null; // { universe, sectors, fetchedAt, sources }
+// state: { universe, sectors, fetchedAt, sources, dataSource, snapshotWIB, onchain }
+// dataSource is 'snapshot' (shipped data/snapshot.json, dated) or 'live'.
+// The snapshot renders FIRST so the first load is always complete 10/10;
+// a live fetch then runs in the background and replaces it only when it
+// loads completely clean. A partial live dataset never replaces the
+// snapshot — that would be a downgrade.
+let state = null;
 let sortKey = 'shareChangePp';
 let sortDir = -1; // -1 = desc, 1 = asc
 let expandedSector = null;
@@ -84,8 +95,13 @@ function renderUniverse() {
   $('uniChange').className = clsFor(u.change7d);
   $('uniCoins').textContent = `${u.coinsExStable} / ${u.totalCoins}`;
   $('uniStable').textContent = String(u.stableExcluded);
-  $('fetchedAt').textContent = `${t('fetched')} ${fmtTime(state.fetchedAt)}`;
-  $('sourceLine').textContent = `${t('source')}: CoinGecko API (${state.sources.join(', ')})`;
+  if (state.dataSource === 'snapshot') {
+    $('fetchedAt').textContent = `${t('snapshot_label')} ${state.snapshotWIB} · ${t('snapshot_refreshing')}`;
+    $('sourceLine').textContent = `${t('source')}: CoinGecko API (snapshot)`;
+  } else {
+    $('fetchedAt').textContent = `${t('fetched')} ${fmtTime(state.fetchedAt)}`;
+    $('sourceLine').textContent = `${t('source')}: CoinGecko API (${state.sources.join(', ')})`;
+  }
 }
 
 function renderTable() {
@@ -187,9 +203,14 @@ function renderChart() {
 }
 
 function renderNote() {
-  const paras = buildNote(state.universe, state.sectors, getLang());
+  const dataset = state.dataSource === 'snapshot'
+    ? { kind: 'snapshot', label: state.snapshotWIB }
+    : { kind: 'live' };
+  const paras = buildNote(state.universe, state.sectors, getLang(), dataset);
   $('noteBody').innerHTML = paras.map((p) => `<p>${esc(p)}</p>`).join('');
-  $('noteTime').textContent = `${t('fetched')} ${fmtTime(state.fetchedAt)}`;
+  $('noteTime').textContent = state.dataSource === 'snapshot'
+    ? `${t('snapshot_label')} ${state.snapshotWIB}`
+    : `${t('fetched')} ${fmtTime(state.fetchedAt)}`;
 }
 
 /** Render the onchain panel from state.onchain (structured, so the
@@ -265,32 +286,21 @@ function renderAll() {
   renderOnchain();
 }
 
-async function loadData() {
-  const loading = $('loadingPanel');
-  const results = $('results');
-  const errBox = $('errorBox');
-  loading.hidden = false;
-  results.hidden = true;
-  errBox.hidden = true;
-  $('refreshBtn').disabled = true;
-
+/** Fetch the full live dataset. Returns { ok, universe, sectors, sources,
+ *  clean, hadError } — clean is false when anything failed. A partial live
+ *  dataset must never replace a complete snapshot, so callers check `clean`
+ *  before swapping. Does not touch the DOM. */
+async function fetchLiveData(onStep) {
   const sources = new Set();
   let hadError = false;
 
-  setProgress(`${t('loading_step')} Solana universe…`);
+  onStep(`${t('loading_step')} Solana universe…`);
   const uni = await cg.universe();
-  if (!uni.ok || !Array.isArray(uni.data)) {
-    errBox.hidden = false;
-    const detail = uni.status === 429 ? t('rate_limited') : `${t('load_unreachable')} (${esc(uni.error || 'unknown')})`;
-    errBox.innerHTML = `<strong>${esc(t('load_failed'))}</strong><br><span class="muted small">${detail}</span>`;
-    loading.hidden = true;
-    $('refreshBtn').disabled = false;
-    return;
-  }
+  if (!uni.ok || !Array.isArray(uni.data)) return { ok: false, error: uni };
   sources.add(uni.source);
 
   await sleep(STAGGER_MS);
-  setProgress(`${t('loading_step')} stablecoins…`);
+  onStep(`${t('loading_step')} stablecoins…`);
   const st = await cg.stablecoins();
   const stableIds = new Set();
   if (st.ok && Array.isArray(st.data)) {
@@ -303,7 +313,7 @@ async function loadData() {
   }
 
   await sleep(STAGGER_MS);
-  setProgress(`${t('loading_step')} categories…`);
+  onStep(`${t('loading_step')} categories…`);
   const cat = await cg.categories();
   const cat24h = {};
   if (cat.ok && Array.isArray(cat.data)) {
@@ -316,7 +326,7 @@ async function loadData() {
   const sectorRows = {};
   for (let i = 0; i < SECTORS.length; i++) {
     const def = SECTORS[i];
-    setProgress(`${t('loading_step')} ${def.label} (${i + 1}/${SECTORS.length})…`);
+    onStep(`${t('loading_step')} ${def.label} (${i + 1}/${SECTORS.length})…`);
     const r = await cg.marketsByCategory(def.category, 50);
     if (r.ok && Array.isArray(r.data)) {
       sectorRows[def.id] = r.data;
@@ -329,20 +339,101 @@ async function loadData() {
   }
 
   const { universe, sectors } = computeRotation(uni.data, stableIds, sectorRows, cat24h);
-  state = { universe, sectors, fetchedAt: new Date(), sources: [...sources] };
-  if (hadError) {
+  const allOk = sectors.every((s) => s.ok);
+  return { ok: true, universe, sectors, sources: [...sources], clean: !hadError && allOk, hadError };
+}
+
+/** Foreground live load (used when there is no snapshot to show):
+ *  loading panel on, results hidden, error box on failure. */
+async function loadDataForeground() {
+  const loading = $('loadingPanel');
+  const results = $('results');
+  const errBox = $('errorBox');
+  loading.hidden = false;
+  results.hidden = true;
+  errBox.hidden = true;
+  $('refreshBtn').disabled = true;
+  const live = await fetchLiveData(setProgress);
+  $('refreshBtn').disabled = false;
+  if (!live.ok) {
+    errBox.hidden = false;
+    const detail = live.error.status === 429 ? t('rate_limited') : `${t('load_unreachable')} (${esc(live.error.error || 'unknown')})`;
+    errBox.innerHTML = `<strong>${esc(t('load_failed'))}</strong><br><span class="muted small">${detail}</span>`;
+    loading.hidden = true;
+    return;
+  }
+  state = {
+    universe: live.universe, sectors: live.sectors, fetchedAt: new Date(),
+    sources: live.sources, dataSource: 'live', snapshotWIB: null, onchain: null,
+  };
+  if (live.hadError) {
     errBox.hidden = false;
     errBox.textContent = t('load_failed');
   }
   loading.hidden = true;
   results.hidden = false;
-  $('refreshBtn').disabled = false;
   renderAll();
 }
 
+/** Background live refresh (used when the snapshot is already on screen):
+ *  the snapshot stays visible; the live dataset replaces it ONLY when it
+ *  loads completely clean. A failed or partial live fetch keeps the
+ *  snapshot and labels the failure honestly. */
+async function loadDataBackground() {
+  if (!state) { loadDataForeground(); return; }
+  $('refreshBtn').disabled = true;
+  const live = await fetchLiveData(() => {});
+  $('refreshBtn').disabled = false;
+  const errBox = $('errorBox');
+  if (!live.ok || !live.clean) {
+    errBox.hidden = false;
+    errBox.textContent = t('live_failed_snapshot');
+    return;
+  }
+  errBox.hidden = true;
+  state = {
+    universe: live.universe, sectors: live.sectors, fetchedAt: new Date(),
+    sources: live.sources, dataSource: 'live', snapshotWIB: null, onchain: null,
+  };
+  renderAll();
+}
+
+/** Render the shipped snapshot instantly. Returns true when the snapshot
+ *  rendered (10/10 sectors); false when it is missing or incomplete, in
+ *  which case the caller falls back to a foreground live load. */
+function renderFromSnapshot(snap) {
+  const stableIds = new Set(snap.stablecoins.map((c) => c.id));
+  const cat24h = {};
+  for (const c of snap.categories) cat24h[c.id] = c.market_cap_change_24h ?? null;
+  const { universe, sectors } = computeRotation(snap.universe, stableIds, snap.sectors, cat24h);
+  if (sectors.filter((s) => s.ok).length < SECTORS.length) return false;
+  state = {
+    universe, sectors,
+    fetchedAt: new Date(snap.fetchedAt),
+    sources: ['snapshot'],
+    dataSource: 'snapshot',
+    snapshotWIB: snap.fetchedAtWIB,
+    onchain: null,
+  };
+  // The snapshot ships with the onchain check already resolved — reuse it
+  // so no live calls are needed for that panel while the snapshot shows.
+  if (snap.onchain && snap.onchain.status) {
+    state.onchain = { ...snap.onchain, fetchedAt: new Date(snap.fetchedAt) };
+  }
+  $('loadingPanel').hidden = true;
+  $('results').hidden = false;
+  $('errorBox').hidden = true;
+  renderAll();
+  return true;
+}
+
 function bindEvents() {
-  $('refreshBtn').addEventListener('click', () => loadData());
-  $('retryBtn').addEventListener('click', () => loadData());
+  // Refresh re-attempts the live fetch in the background while the current
+  // data (snapshot or live) stays on screen; it only swaps on a clean load.
+  $('refreshBtn').addEventListener('click', () => {
+    if (state) loadDataBackground(); else loadDataForeground();
+  });
+  $('retryBtn').addEventListener('click', () => loadDataForeground());
   $('langToggle').addEventListener('click', () => {
     setLang(getLang() === 'en' ? 'id' : 'en');
     applyI18n();
@@ -385,12 +476,21 @@ function bindEvents() {
   });
 }
 
-function init() {
+async function init() {
   applyI18n();
   updateModeBadge();
   bindEvents();
   if (getApiKey()) $('apiKeyInput').placeholder = '•••••••• (key saved)';
-  loadData();
+  // Snapshot first: instant, complete 10/10 render with its date labelled.
+  // Then the live fetch runs in the background and replaces it only when
+  // it loads cleanly. No snapshot at all (or an incomplete one) → the old
+  // foreground live load with its loading panel.
+  const snap = await loadSnapshot();
+  if (snap && renderFromSnapshot(snap)) {
+    loadDataBackground();
+  } else {
+    loadDataForeground();
+  }
 }
 
 init();

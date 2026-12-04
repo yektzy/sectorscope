@@ -64,10 +64,13 @@ EN/ID toggle).
 index.html          app shell
 styles.css          dark, amber accent, mobile-first, 1080px
 app.js              bootstrap + UI wiring + render (table, SVG chart, note, onchain)
+data/
+  snapshot.json     dated snapshot of the full dataset (4 Dec 2026 17:18 WIB)
 js/
   util.js           10-min cache, fetch w/ timeout+retry, formatting, links
   coingecko.js      Demo + Pro client, mode switch, cache, retry
   sectors.js        curated sectors + rotation computation
+  snapshot.js       snapshot loader + validator
   note.js           templated weekly rotation note (EN + ID)
   solana.js         RPC client (getAccountInfo mint verification)
   i18n.js           EN/ID strings (EN default)
@@ -76,12 +79,20 @@ README.md           setup, how to run, How CoinGecko API is used,
                     How Solana is used, screenshots
 PLAN.md             (this file)
 screenshots/        real screenshots from the browser verification run
+tests/
+  fetch-snapshot.mjs  re-fetch data/snapshot.json with the Analyst key
+  browser-live.mjs    live-data end-to-end check (Playwright)
 ```
 
 ## Honest limits
 - Keyless CoinGecko rate-limits on shared IPs: a burst of 8 calls got one
-  429 during verification. Mitigated with staggering, 10-min cache, one
-  retry, per-sector "unavailable" states. Never hammer.
+  429 during verification. **Fixed 4 Dec 2026 ~17:20 WIB with a dated
+  snapshot fallback**: `data/snapshot.json` (fetched with the Analyst key,
+  10/10 sectors, universe $92.71B, top gainer RWA +0.92 pp, onchain LINK
+  mint verified) renders first, labelled with its date; the live fetch
+  runs in the background and replaces it only on a fully clean load. A
+  partial live load never replaces the snapshot. Refresh the snapshot
+  with `node tests/fetch-snapshot.mjs` before it goes stale.
 - 7-day-ago market caps are estimates from 7d price changes, not a
   historical snapshot; only the top 50 coins per category are counted.
 - Solana public RPC 429s sometimes; the onchain check then says
